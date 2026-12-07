@@ -12,7 +12,7 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-The examples use upstream PyModbus 3.16.3. If an existing environment contains `cthingsco-pymodbus`, use a fresh one because both distributions provide the same Python module.
+CI tests with mbproto 2.0.1. The examples use upstream PyModbus 3.16.3. If an existing environment contains `cthingsco-pymodbus`, use a fresh one because both distributions provide the same Python module.
 
 WMB commands use protocol v3 by default. Each one-shot read or write gets its own request ID.
 A 3.7 WMB accepts the original seven commands and replies in v1. The examples accept v1 and v2
@@ -65,6 +65,17 @@ All scripts accept the same broker, gateway, sink and node options. Replace the 
 python configuration_mqtt.py --host broker.example.org --username operator \
   --gw gateway-1 --sink sink0 --node 22 --cmd diag
 ```
+
+**Client certificate (mutual TLS).** Supply the client certificate chain and its matching private key in PEM format. Certificate-only login needs no MQTT username or password. If your broker requires both, also pass `--username` and supply the password as above.
+
+```sh
+python configuration_mqtt.py --host broker.example.org \
+  --client-cert /path/to/client-chain.pem --client-key /path/to/client-key.pem \
+  --ca-cert /path/to/broker-ca.pem \
+  --gw gateway-1 --sink sink0 --node 22 --cmd diag
+```
+
+`--ca-cert` works with either authentication method. Omit it when the broker certificate chains to a system-trusted CA. For a deliberately plaintext local broker, pass `--insecure --port 1883`. This sends any MQTT credentials in clear text.
 
 ### Reaching a WMB through another sink
 
