@@ -2,6 +2,7 @@
 import argparse
 import logging
 import os
+import ssl
 import struct
 from getpass import getpass
 from queue import Empty, Full, Queue
@@ -32,8 +33,11 @@ def mqtt_parser():
     parser = argparse.ArgumentParser(fromfile_prefix_chars='@')
     parser.add_argument('--host', required=True, help='MQTT broker hostname')
     parser.add_argument('--port', type=int, default=8883, help='MQTT broker port (default 8883)')
-    parser.add_argument('--username', default='mqttmasteruser', help='MQTT username')
+    parser.add_argument('--username', help='MQTT username (password mode defaults to mqttmasteruser)')
     parser.add_argument('--password', help='MQTT password (defaults to WMB_MQTT_PASSWORD or a prompt)')
+    parser.add_argument('--ca-cert', metavar='PEM', help='CA bundle for verifying the broker')
+    parser.add_argument('--client-cert', metavar='PEM', help='Client certificate chain for mutual TLS')
+    parser.add_argument('--client-key', metavar='PEM', help='Private key matching --client-cert')
     parser.add_argument('--insecure', action='store_true', help='Use plaintext MQTT')
     parser.add_argument('--gw', required=True, help='Wirepas gateway ID')
     parser.add_argument('--sink', default='sink0', help='Wirepas sink ID (default sink0)')
@@ -48,9 +52,37 @@ def wmb_parser():
     return parser
 
 
+class _TLSNetworkInterface(wirepas_mqtt_library.WirepasNetworkInterface):
+    def __init__(self, host, port, username, secret, context):
+        self._tls_context = context
+        # Version 1.4.0 configures Paho and starts its worker in __init__.
+        # Skip its default TLS setup so the worker can install our context.
+        super().__init__(host, port, username, secret, insecure=True)
+
+    def _execute_connection(self, host, port):
+        self._mqtt_client.tls_set_context(self._tls_context)
+        super()._execute_connection(host, port)
+
+
 def connect(args):
+    if bool(args.client_cert) != bool(args.client_key):
+        raise ValueError('--client-cert and --client-key must be supplied together')
+    if args.insecure and (args.ca_cert or args.client_cert):
+        raise ValueError('--insecure cannot be used with TLS certificates')
+    if args.client_cert and args.password is not None and not args.username:
+        raise ValueError('supply --username to use a password with a client certificate')
+
+    username = args.username
+    if not args.client_cert and username is None:
+        username = 'mqttmasteruser'
+    if args.ca_cert or args.client_cert:
+        context = ssl.create_default_context(cafile=args.ca_cert)
+        if args.client_cert:
+            context.load_cert_chain(args.client_cert, args.client_key)
+        secret = password(args) if username is not None else None
+        return _TLSNetworkInterface(args.host, args.port, username, secret, context)
     return wirepas_mqtt_library.WirepasNetworkInterface(
-        args.host, args.port, args.username, password(args), insecure=args.insecure)
+        args.host, args.port, username, password(args), insecure=args.insecure)
 
 
 def subscribe(wni, args, handler):
