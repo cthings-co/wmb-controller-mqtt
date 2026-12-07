@@ -1,0 +1,14 @@
+name: MQTT examples
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -c requirements-integration.txt -r requirements.txt
+      - run: python -m unittest -v
