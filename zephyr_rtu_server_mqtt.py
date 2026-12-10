@@ -1,85 +1,54 @@
 import argparse
-import json
-import string
 import logging
-from wirepas_mqtt_library import WirepasNetworkInterface
-import wirepas_mesh_messaging as wmm
-import mbproto.mb_protocol_pb2 as mb_protocol
+import string
+from contextlib import closing
+
+from mbproto import mb_protocol_pb2 as protocol
 from mbproto.mb_protocol_iface import MBProto
-from google.protobuf.json_format import MessageToJson
 from pymodbus.client import ModbusFrameGenerator
 from pymodbus.framer import FramerType
 
-def on_uplink_data_transmitted(data):
-    _mbproto = MBProto()
-    _ret, _err, _msg = _mbproto.decode_response(data.data_payload)
-    _json_str = MessageToJson(_msg, always_print_fields_with_no_presence=True, preserving_proto_field_name=True)
-    _dict = json.loads(_json_str)
-    if (_msg.cmd == mb_protocol.Cmd.CMD_MODBUS_ONE_SHOT or _msg.cmd == mb_protocol.Cmd.CMD_MODBUS_PERIODICAL):
-        if (_msg.payload.payload_answer_frame.ack_frame.acknowladge == 0):
-            _modbus_data = _msg.payload.payload_answer_frame.modbus_response_frame.modbus_frame
-            _modbus_frame = _mbproto.decode_modbus_frame(_modbus_data)
-            _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame'] = _modbus_frame
-    if 'modbus_response_frame' in _dict['payload']['payload_answer_frame']:
-        if 'ReadHoldingRegistersResponse' in _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']:
-            _result = _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']['ReadHoldingRegistersResponse']['registers']
-            _chars = [chr(i) for i in _result]
-            logging.info("Holding registers: %s", _chars)
-        elif 'ReadCoilsResponse' in _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']:
-            _result = _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']['ReadCoilsResponse']['bits']
-            logging.info("LED is " + ("on" if _result[0] else "off"))
-        elif 'WriteMultipleRegistersResponse' in _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']:
-            _result = _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']['WriteMultipleRegistersResponse']['count']
-            logging.info("Wrote %d registers", _result)
-        elif 'WriteSingleCoilResponse' in _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']:
-            _result = _dict['payload']['payload_answer_frame']['modbus_response_frame']['modbus_frame']['WriteSingleCoilResponse']['bits']
-            logging.info("LED set to " + ("on" if _result else "off"))
+from mqtt_wmb import OneShot, connect, listen, wmb_parser, send, subscribe
+
 
 def regs_type(value):
-    if len(value) > 8:
-        raise argparse.ArgumentTypeError("Regs must be up to characters long")
+    if not 1 <= len(value) <= 8:
+        raise argparse.ArgumentTypeError("Regs must be 1 to 8 characters long")
     if not all(c in string.ascii_letters + string.digits for c in value):
         raise argparse.ArgumentTypeError("Regs must contain only ASCII letters and digits")
     return value
 
+def show_response(message, port, unit):
+    answer = message.payload.payload_answer_frame
+    if message.cmd != protocol.CMD_MODBUS_ONE_SHOT or answer.WhichOneof("answer_frame") != "modbus_response_frame":
+        return
+    response = answer.modbus_response_frame
+    if response.modbus_port != port or response.modbus_frame[:1] != bytes([unit]):
+        return
+    try:
+        decoded = MBProto().decode_modbus_frame(response.modbus_frame)
+        name, fields = next(iter(decoded.items()))
+        if name == "ReadHoldingRegistersResponse":
+            logging.info("Holding registers: %s", [chr(value) for value in fields["registers"]])
+        elif name == "ReadCoilsResponse" and fields["bits"]:
+            logging.info("LED is %s", "on" if fields["bits"][0] else "off")
+        elif name == "WriteMultipleRegistersResponse":
+            logging.info("Wrote %d registers", fields["count"])
+        elif name == "WriteSingleCoilResponse" and fields["bits"]:
+            logging.info("LED set to %s", "on" if fields["bits"][0] else "off")
+        else:
+            logging.info("Modbus reply: %s", decoded)
+    except ValueError as error:
+        logging.warning("Invalid Modbus reply: %s", error)
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(fromfile_prefix_chars='@')
-    parser.add_argument('--host',
-                        required=True,
-                        help="MQTT broker address")
-    parser.add_argument('--port',
-                        required=False,
-                        default=8883,
-                        type=int,
-                        help="MQTT broker port")
-    parser.add_argument('--username', 
-                        required=False,
-                        default='mqttmasteruser',
-                        help="MQTT broker username")
-    parser.add_argument('--password',
-                        required=True,
-                        help="MQTT broker password")
-    parser.add_argument('--insecure',
-                        required=False,
-                        dest='insecure',
-                        action='store_true',
-                        help="MQTT use unsecured connection")
-    parser.add_argument('--gw',
-                        required=True,
-                        help="GW ID")
-    parser.add_argument('--sink',
-                        required=False,
-                        default='sink0',
-                        help="Sink ID")
-    parser.add_argument('--node',
-                        required=False,
-                        default=21,
-                        help="Node address")
+    parser = wmb_parser()
     parser.add_argument('--modbus-addr',
                         required=False,
                         type=int,
                         default=1,
-                        help='Modbus slave address')
+                        choices=range(1, 248), metavar='1..247', help='Modbus slave address')
     parser.add_argument('--target-port',
                         required=False,
                         type=int,
@@ -110,15 +79,6 @@ if __name__ == "__main__":
 
     logging.basicConfig(format='%(levelname)s %(asctime)s %(message)s', level=logging.INFO)
 
-    wni = WirepasNetworkInterface(args.host,
-                                  args.port,
-                                  args.username,
-                                  args.password,
-                                  insecure=args.insecure)
-    
-    # Register a callback for uplink traffic
-    wni.register_uplink_traffic_cb(on_uplink_data_transmitted, gateway=args.gw, sink=args.sink, src_ep = 66, dst_ep = 77)
-
     generator = ModbusFrameGenerator(framer=FramerType.RTU, slave=args.modbus_addr)
 
     if args.cmd == "write_coil":
@@ -133,25 +93,21 @@ if __name__ == "__main__":
     elif args.cmd == "write_regs":
         if args.regs is None:
             parser.error("Argument --regs is required")
-        modbus_frame = generator.write_registers(0, args.regs.encode('utf-8'))
+        modbus_frame = generator.write_registers(0, list(args.regs.encode('ascii')))
     elif args.cmd == "read_regs":
         modbus_frame = generator.read_holding_registers(0, count=8)
 
-    mbproto = MBProto()
+    mbproto = MBProto(protocol_version=args.protocol_version)
 
     mbproto.target_port = args.target_port
-    payload_coded = mbproto.create_modbus_oneshot(modbus_frame)
+    poll = OneShot(mbproto, lambda msg: show_response(msg, args.target_port, args.modbus_addr))
 
     try:
-        res = wni.send_message(args.gw, args.sink, args.node, 77, 66, payload_coded)
-        if res != wmm.GatewayResultCode.GW_RES_OK:
-            print("Cannot send data to %s:%s res=%s" % (args.gw, args.sink, res))
-    except TimeoutError:
-        print("Cannot send data to %s:%s", args.gw, args.sink)
-
-    logging.info("Entering infinite polling, press Ctrl+C to exit")
-    try:
-        while True:
-            pass
+        with closing(connect(args)) as wni:
+            subscribe(wni, args, poll.on_answer)
+            send(wni, args, poll.request(modbus_frame))
+            listen()
     except KeyboardInterrupt:
-        print("Loop interrupted by user.")
+        pass
+    except (OSError, ValueError, RuntimeError) as error:
+        raise SystemExit(str(error)) from None

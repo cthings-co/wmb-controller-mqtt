@@ -1,2 +1,4 @@
-wirepas_mqtt_library>=1.2.6
-mbproto>=1.0.2
+# Custom TLS uses the connection hook in this Wirepas client version.
+wirepas-mqtt-library==1.4.0
+mbproto>=2.0.0,<3
+pymodbus[serial]==3.16.3
