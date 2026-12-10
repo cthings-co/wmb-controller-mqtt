@@ -39,7 +39,7 @@ def route_options(csma_hops):
     return dict(csma_ca_only=True, hop_limit=csma_hops)
 
 
-def mqtt_parser(*, transmit=False):
+def mqtt_parser(*, require_node=False, transmit=False):
     parser = argparse.ArgumentParser(fromfile_prefix_chars='@')
     parser.add_argument('--host', required=True, help='MQTT broker hostname')
     parser.add_argument('--port', type=int, default=8883, help='MQTT broker port (default 8883)')
@@ -51,12 +51,13 @@ def mqtt_parser(*, transmit=False):
     if transmit:
         parser.add_argument('--csma-hops', type=int, choices=range(1, 16), metavar='1..15',
                             help='Use unacknowledged CSMA-CA with this hop limit')
-    parser.add_argument('--node', type=unicast, default=21, help='WMB unicast address (default 21)')
+    parser.add_argument('--node', type=unicast, required=require_node, default=None if require_node else 21,
+                        help='WMB unicast address' if require_node else 'WMB unicast address (default 21)')
     return parser
 
 
-def wmb_parser():
-    parser = mqtt_parser(transmit=True)
+def wmb_parser(*, require_node=False):
+    parser = mqtt_parser(require_node=require_node, transmit=True)
     parser.add_argument('--reply-sink', action='append',
                         help='Also listen for replies on this sink on the same mesh (repeatable)')
     parser.add_argument('--protocol-version', type=int, choices=(1, 2, 3), default=3,
@@ -115,6 +116,8 @@ def _subscribe_uplink(wni, args, handler, src_ep, dst_ep, history=None):
 def subscribe(wni, args, handler, *, history=None):
     def on_answer(message):
         needs_id = message.cmd == protocol.CMD_MODBUS_ONE_SHOT and message.version >= 3
+        if message.cmd == protocol.CMD_NETWORK_RESET and message.version < 2:
+            return
         if bool(message.request_id) == needs_id:
             handler(message)
 
