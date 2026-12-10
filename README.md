@@ -20,6 +20,23 @@ replies and apply v3 rules to replies marked v3 or higher. Legacy one-shot repli
 carry no request ID, so identical delayed Modbus replies can be ambiguous. The
 optional `--protocol-version` selects the outgoing format. SMP uses its own protocol.
 
+## Network reset and Open Join
+
+Run [network_reset_mqtt.py](network_reset_mqtt.py) against a commissioned WMB with Open Join firmware.
+It sends one network reset and waits up to 30 seconds for the WMB's acknowledgement.
+The WMB keeps its factory credential and Modbus settings. A matching commissioning offer must be
+available for it to rejoin. A deployment that commissions through MQTT can use the
+[Wirepas provisioning server](https://github.com/wirepas/wm-provisioning) with the radio UID and its
+registered factory credential. After the acknowledgement, verify rejoining with a diagnostic request.
+If the acknowledgement times out, check reachability before issuing another reset.
+
+```sh
+python network_reset_mqtt.py --host broker.example.org --username operator \
+  --gw gateway-1 --sink sink0 --node 22
+```
+
+The command supports protocol v2 and v3 and requires an explicit unicast node address.
+
 ## Connect
 
 All scripts accept the same broker and routing options. Replace the example hostname and IDs with your own. TLS uses port 8883 by default and verifies the broker certificate and hostname.

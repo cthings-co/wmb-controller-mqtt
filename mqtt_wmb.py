@@ -46,8 +46,8 @@ def mqtt_parser(*, require_node=False):
     return parser
 
 
-def wmb_parser():
-    parser = mqtt_parser()
+def wmb_parser(*, require_node=False):
+    parser = mqtt_parser(require_node=require_node)
     parser.add_argument('--protocol-version', type=int, choices=(1, 2, 3), default=3,
                         help='Outgoing WMB command version (default 3)')
     return parser
@@ -216,15 +216,16 @@ class OneShot:
         self.handler(message)
 
 
-class PeriodicSetup:
-    """Slot ACKs identify the command and node. Send one configuration at a time."""
-    def __init__(self):
+class CommandAck:
+    """Wait for one command acknowledgement from the subscribed WMB route."""
+    def __init__(self, command):
+        self.command = command
         self._lock = Lock()
         self._pending = None
 
     def on_answer(self, message):
         answer = message.payload.payload_answer_frame
-        if message.cmd != protocol.CMD_MODBUS_PERIODICAL or answer.WhichOneof("answer_frame") != "ack_frame":
+        if message.cmd != self.command or answer.WhichOneof("answer_frame") != "ack_frame":
             return
         ack = answer.ack_frame.acknowladge
         if ack not in (answers.ACKNOWLADGE_ACK, answers.ACKNOWLADGE_NACK):
@@ -236,22 +237,29 @@ class PeriodicSetup:
                 except Full:
                     pass
 
-    def configure(self, submit, timeout=30):
+    def wait(self, submit, timeout=30):
         with self._lock:
             if self._pending is not None:
-                raise RuntimeError("A periodic configuration is already pending")
+                raise RuntimeError("A command is already pending")
             waiting = self._pending = Queue(maxsize=1)
         try:
             submit()
             try:
                 ack = waiting.get(timeout=timeout)
             except Empty:
-                raise TimeoutError("WMB did not acknowledge the slot; check its configuration") from None
+                raise TimeoutError("WMB acknowledgement timed out. The command outcome is unknown.") from None
             if ack == answers.ACKNOWLADGE_NACK:
-                raise RuntimeError("WMB rejected the periodic configuration")
+                raise RuntimeError("WMB rejected the command")
         finally:
             with self._lock:
                 self._pending = None
+
+
+class PeriodicSetup(CommandAck):
+    def __init__(self):
+        super().__init__(protocol.CMD_MODBUS_PERIODICAL)
+
+    configure = CommandAck.wait
 
 
 def listen():

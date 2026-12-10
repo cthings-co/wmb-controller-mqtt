@@ -11,7 +11,7 @@ from mbproto import mb_protocol_pb2 as protocol
 from mbproto.mb_protocol_iface import MBProto
 from wirepas_mesh_messaging import GatewayResultCode
 
-from mqtt_wmb import OneShot, PeriodicSetup, subscribe, voltage
+from mqtt_wmb import CommandAck, OneShot, PeriodicSetup, subscribe, voltage
 
 
 class Gateway:
@@ -48,6 +48,42 @@ class Examples(unittest.TestCase):
             runpy.run_path(str(Path(__file__).with_name(script)), run_name="__main__")
         self.assertTrue(gateway.closed)
         return gateway.sent
+
+    def test_network_reset(self):
+        for version in (2, 3):
+            args = [] if version == 3 else ["--protocol-version", "2"]
+            message, = self.run_example("network_reset_mqtt.py", *args)
+            self.assertEqual((message.cmd, message.version, message.request_id),
+                             (protocol.CMD_NETWORK_RESET, version, 0))
+
+    def test_network_reset_refuses_v1_or_missing_target_before_connect(self):
+        for options in (["--node", "22", "--protocol-version", "1"], []):
+            with patch.object(sys, "argv", ["network_reset_mqtt.py", "--host", "localhost",
+                                            "--gw", "bench", *options]), patch("mqtt_wmb.connect") as connect:
+                with self.assertRaises(SystemExit) as exc:
+                    runpy.run_path(str(Path(__file__).with_name("network_reset_mqtt.py")), run_name="__main__")
+                self.assertEqual(exc.exception.code, 2)
+                connect.assert_not_called()
+
+    def test_network_reset_does_not_retry_or_accept_an_unrelated_ack(self):
+        waiter = CommandAck(protocol.CMD_NETWORK_RESET)
+        request = protocol.MbMessage(header=MBProto.PROTOCOL_HEADER, version=3, cmd=protocol.CMD_DEV_RESET)
+        ack = request.payload.payload_answer_frame.ack_frame
+        ack.acknowladge = answers.ACKNOWLADGE_ACK
+        submitted = []
+
+        def send_once():
+            submitted.append(1)
+            waiter.on_answer(request)
+
+        with self.assertRaises(TimeoutError):
+            waiter.wait(send_once, timeout=0)
+        self.assertEqual(len(submitted), 1)
+        request.cmd = protocol.CMD_NETWORK_RESET
+        ack.acknowladge = answers.ACKNOWLADGE_NACK
+        with self.assertRaisesRegex(RuntimeError, "rejected"):
+            waiter.wait(send_once, timeout=0)
+        self.assertEqual(len(submitted), 2)
 
     def test_examples_send_the_expected_commands(self):
         for cmd, extra in (("diag", []), ("port_cfg", ["--target-port", "2", "--port-cfg", "19200", "0", "1"])):
