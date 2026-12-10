@@ -40,7 +40,7 @@ def route_options(csma_hops):
     return dict(csma_ca_only=True, hop_limit=csma_hops)
 
 
-def mqtt_parser(*, require_node=False, transmit=False):
+def mqtt_parser(*, require_node=False, transmit=False, reports=False):
     parser = argparse.ArgumentParser(fromfile_prefix_chars='@')
     parser.add_argument('--host', required=True, help='MQTT broker hostname')
     parser.add_argument('--port', type=int, default=8883, help='MQTT broker port (default 8883)')
@@ -51,7 +51,12 @@ def mqtt_parser(*, require_node=False, transmit=False):
     parser.add_argument('--client-key', metavar='PEM', help='Private key matching --client-cert')
     parser.add_argument('--insecure', action='store_true', help='Use plaintext MQTT')
     parser.add_argument('--gw', required=True, help='Wirepas gateway ID')
-    parser.add_argument('--sink', default='sink0', help='Wirepas sink ID (default sink0)')
+    if reports:
+        routes = parser.add_mutually_exclusive_group()
+        routes.add_argument('--sink', action='append', help='Listen on this sink (repeatable, default sink0)')
+        routes.add_argument('--all-sinks', action='store_true', help='Listen on all sinks of this gateway')
+    else:
+        parser.add_argument('--sink', default='sink0', help='Wirepas sink ID (default sink0)')
     if transmit:
         parser.add_argument('--csma-hops', type=int, choices=range(1, 16), metavar='1..15',
                             help='Use unacknowledged CSMA-CA with this hop limit')
@@ -145,6 +150,17 @@ def _subscribe_uplink(wni, args, handler, src_ep, dst_ep, history=None):
                                           src_ep=src_ep, dst_ep=dst_ep)
 
 
+def _is_report(message, *, sniffer):
+    command = protocol.CMD_MODBUS_ONE_SHOT if sniffer else protocol.CMD_MODBUS_PERIODICAL
+    answer = message.payload.payload_answer_frame
+    if (message.cmd != command or message.request_id
+            or answer.WhichOneof("answer_frame") != "modbus_response_frame"):
+        return False
+    data = answer.modbus_response_frame
+    return (data.modbus_port in (1, 2) and 0 < len(data.modbus_frame) <= 256
+            and (data.configuration_index == 0 if sniffer else 1 <= data.configuration_index <= 64))
+
+
 def subscribe(wni, args, handler, *, history=None):
     def on_answer(message):
         needs_id = message.cmd == protocol.CMD_MODBUS_ONE_SHOT and message.version >= 3
@@ -154,6 +170,26 @@ def subscribe(wni, args, handler, *, history=None):
             handler(message)
 
     return _subscribe_uplink(wni, args, on_answer, 66, 77, history or ReplyHistory())
+
+
+def subscribe_reports(wni, args, handler, *, reports="all", port=None):
+    """Observe only the requested report routes. Sniffer payloads are raw bus bytes."""
+    if reports not in ("all", "sniffer", "periodic") or port not in (None, 1, 2):
+        raise ValueError("Invalid report type or Modbus port")
+
+    def listener(sniffer):
+        def receive(message):
+            if not _is_report(message, sniffer=sniffer):
+                return
+            data = message.payload.payload_answer_frame.modbus_response_frame
+            if port is None or data.modbus_port == port:
+                handler(message)
+        return receive
+
+    if reports != "sniffer":
+        _subscribe_uplink(wni, args, listener(False), 66, 77)
+    if reports != "periodic":
+        _subscribe_uplink(wni, args, listener(True), 78, 67)
 
 
 def send(wni, args, payload):
