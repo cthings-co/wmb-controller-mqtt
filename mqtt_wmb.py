@@ -29,7 +29,7 @@ def unicast(value):
     return node
 
 
-def mqtt_parser():
+def mqtt_parser(*, require_node=False):
     parser = argparse.ArgumentParser(fromfile_prefix_chars='@')
     parser.add_argument('--host', required=True, help='MQTT broker hostname')
     parser.add_argument('--port', type=int, default=8883, help='MQTT broker port (default 8883)')
@@ -41,7 +41,8 @@ def mqtt_parser():
     parser.add_argument('--insecure', action='store_true', help='Use plaintext MQTT')
     parser.add_argument('--gw', required=True, help='Wirepas gateway ID')
     parser.add_argument('--sink', default='sink0', help='Wirepas sink ID (default sink0)')
-    parser.add_argument('--node', type=unicast, default=21, help='WMB unicast address (default 21)')
+    parser.add_argument('--node', type=unicast, required=require_node, default=None if require_node else 21,
+                        help='WMB unicast address' if require_node else 'WMB unicast address (default 21)')
     return parser
 
 

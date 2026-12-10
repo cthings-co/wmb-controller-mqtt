@@ -18,7 +18,7 @@ WMB commands use protocol v3 by default. Each one-shot read or write gets its ow
 A 3.7 WMB accepts the request and replies in v1. The examples accept v1 and v2
 replies and apply v3 rules to replies marked v3 or higher. Legacy one-shot replies
 carry no request ID, so identical delayed Modbus replies can be ambiguous. The
-optional `--protocol-version` selects the outgoing format.
+optional `--protocol-version` selects the outgoing format. SMP uses its own protocol.
 
 ## Connect
 
@@ -54,3 +54,28 @@ Append the options below to the broker and routing options for the chosen script
 | [Read and write a Zephyr Modbus RTU server](zephyr_rtu_server_mqtt.py) | Read or set a coil, or read or write holding registers. | `--target-port 2 --modbus-addr 1 --cmd read_coil --led-num 0` |
 
 The [continuous setup](le_01mq_set_continous_mqtt.py) replaces WMB periodic slots 1–8. Run one configuration client per WMB at a time because periodic setup acknowledgments carry no slot or request ID. If setup times out, inspect the saved configuration before retrying. The WMB may already have applied the last write.
+
+## SMP over MQTT
+
+Use [the SMP command](smp_mqtt.py) to manage the SAM host application on a WMB through its gateway. Install the optional SMP dependencies with `python -m pip install -r requirements-smp.txt` once `cthingsco-smpclient` 7.5.1 or a compatible 7.x release is on PyPI. The MQTT client needs no local USB sink or D-Bus service. The route and TLS options above also apply to SMP. The gateway must forward Wirepas data from endpoint 70 to 84 and return replies from 84 to 70. Firmware uploads use messages up to 512 bytes.
+
+For example, set the route once and check that the host responds:
+
+```bash
+route=(--host broker.example.org --gw gateway-1 --sink sink0 --node 22
+       --ca-cert ca.pem --client-cert operator.pem --client-key operator.key)
+python smp_mqtt.py "${route[@]}" echo hello
+python smp_mqtt.py "${route[@]}" image-list
+```
+
+To update the host, upload its signed MCUboot binary. The command checks the standby image hash and prints it. Pass that hash to `test` to select a trial, then reset when ready.
+
+```bash
+python smp_mqtt.py "${route[@]}" upload zephyr.signed.bin
+read -r -p 'Standby SHA-256 printed by upload: ' IMAGE_HASH
+python smp_mqtt.py "${route[@]}" test "$IMAGE_HASH"
+python smp_mqtt.py "${route[@]}" reset
+python smp_mqtt.py "${route[@]}" image-list
+```
+
+After the WMB rejoins, check that slot 0 has the expected hash and is confirmed. If the reset acknowledgement times out, check image state before retrying. Use one SMP management client per WMB at a time. Radio OTAP uses a separate Wirepas gateway operation.

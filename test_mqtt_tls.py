@@ -30,7 +30,7 @@ class AuthOptions(unittest.TestCase):
 
 @unittest.skipUnless(all(shutil.which(x) for x in ("mosquitto", "mosquitto_passwd", "openssl")),
                      "requires Mosquitto and OpenSSL")
-class BrokerTLS(unittest.TestCase):
+class BrokerFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         temp = tempfile.TemporaryDirectory()
@@ -92,6 +92,8 @@ class BrokerTLS(unittest.TestCase):
                 time.sleep(.02)
         self.fail("broker did not start")
 
+
+class BrokerTLS(BrokerFixture):
     def connect_and_discover(self, *args, host="localhost"):
         with closing(connect(options(*args, host=host))) as interface:
             self.assertFalse(interface.get_gateways())
