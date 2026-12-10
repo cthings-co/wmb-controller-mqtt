@@ -16,7 +16,7 @@ from mbproto.mb_protocol_iface import MBProto
 from wirepas_mesh_messaging import GatewayResultCode
 
 from le_01mq_mqtt import poll_meter
-from mqtt_wmb import PeriodicSetup, exchange, route_options, send, subscribe, voltage, wmb_parser
+from mqtt_wmb import CommandAck, PeriodicSetup, exchange, route_options, send, subscribe, voltage, wmb_parser
 
 
 class Gateway:
@@ -122,6 +122,128 @@ class Examples(unittest.TestCase):
         gateway.send_message = empty
         with self.assertRaisesRegex(RuntimeError, "diagnostic response"):
             exchange(gateway, args, payload, timeout=0)
+        self.assertIsNone(gateway.callback)
+
+    def test_reject_legacy_reset_and_bound_command_wait(self):
+        gateway = Gateway()
+        codec = MBProto(protocol_version=3)
+        args = SimpleNamespace(gw="test", sink="sink0", node=22)
+        def respond(version, ack):
+            def send(*unused):
+                msg = protocol.MbMessage(header=codec.PROTOCOL_HEADER, version=version, cmd=protocol.CMD_NETWORK_RESET)
+                msg.payload.payload_answer_frame.ack_frame.acknowladge = ack
+                gateway.callback(SimpleNamespace(source_address=22, data_payload=codec._add_crc(msg.SerializeToString())))
+                return GatewayResultCode.GW_RES_OK
+            gateway.send_message = Mock(side_effect=send)
+
+        respond(1, answers.ACKNOWLADGE_ACK)
+        with self.assertRaises(TimeoutError):
+            exchange(gateway, args, codec.create_network_reset(), timeout=0)
+        self.assertIsNone(gateway.callback)
+        gateway.send_message.assert_called_once()
+        respond(4, answers.ACKNOWLADGE_NACK)
+        with self.assertRaisesRegex(RuntimeError, "rejected"):
+            exchange(gateway, args, codec.create_network_reset(), timeout=0)
+        self.assertIsNone(gateway.callback)
+        respond(2, answers.ACKNOWLADGE_ACK)
+        self.assertEqual(exchange(gateway, args, codec.create_network_reset(), timeout=0).version, 2)
+
+    def test_network_reset(self):
+        for version in (2, 3):
+            args = [] if version == 3 else ["--protocol-version", "2"]
+            message, = self.run_example("network_reset_mqtt.py", *args)
+            self.assertEqual((message.cmd, message.version, message.request_id),
+                             (protocol.CMD_NETWORK_RESET, version, 0))
+
+    def test_network_reset_refuses_v1_or_missing_target_before_connect(self):
+        for options in (["--node", "22", "--protocol-version", "1"], []):
+            with patch.object(sys, "argv", ["network_reset_mqtt.py", "--host", "localhost",
+                                            "--gw", "bench", *options]), patch("mqtt_wmb.connect") as connect:
+                with self.assertRaises(SystemExit) as exc:
+                    runpy.run_path(str(Path(__file__).with_name("network_reset_mqtt.py")), run_name="__main__")
+                self.assertEqual(exc.exception.code, 2)
+                connect.assert_not_called()
+
+    def test_network_reset_does_not_retry_or_accept_an_unrelated_ack(self):
+        waiter = CommandAck(protocol.CMD_NETWORK_RESET)
+        request = protocol.MbMessage(header=MBProto.PROTOCOL_HEADER, version=3, cmd=protocol.CMD_DEV_RESET)
+        ack = request.payload.payload_answer_frame.ack_frame
+        ack.acknowladge = answers.ACKNOWLADGE_ACK
+        submitted = []
+
+        def send_once():
+            submitted.append(1)
+            waiter.on_answer(request)
+
+        with self.assertRaises(TimeoutError):
+            waiter.wait(send_once, timeout=0)
+        self.assertEqual(len(submitted), 1)
+        request.cmd = protocol.CMD_NETWORK_RESET
+        ack.acknowladge = answers.ACKNOWLADGE_NACK
+        with self.assertRaisesRegex(RuntimeError, "rejected"):
+            waiter.wait(send_once, timeout=0)
+        self.assertEqual(len(submitted), 2)
+
+    def test_reply_during_subscription_cannot_confirm_a_later_reset(self):
+        gateway, codec = Gateway(), MBProto(protocol_version=3)
+        args = SimpleNamespace(gw="bench", sink="sink0", node=22)
+        message = protocol.MbMessage(header=0x47, version=3, cmd=protocol.CMD_NETWORK_RESET)
+        message.payload.payload_answer_frame.ack_frame.acknowladge = answers.ACKNOWLADGE_ACK
+        previous = SimpleNamespace(source_address=22, event_id=1,
+                                   data_payload=codec._add_crc(message.SerializeToString()))
+        register = gateway.register_uplink_traffic_cb
+
+        def replay(callback, **filters):
+            token = register(callback, **filters)
+            callback(previous)
+            return token
+
+        gateway.register_uplink_traffic_cb = replay
+        gateway.send_message = Mock(return_value=GatewayResultCode.GW_RES_OK)
+        with self.assertRaises(TimeoutError):
+            exchange(gateway, args, codec.create_network_reset(), timeout=0)
+        gateway.send_message.assert_called_once()
+        self.assertIsNone(gateway.callback)
+
+    def test_gateway_timeout_does_not_hide_device_result_or_repeat_reset(self):
+        args = SimpleNamespace(gw="bench", sink="sink0", node=22)
+        codec = MBProto(protocol_version=3)
+        payload = codec.create_network_reset()
+        gateway = Gateway()
+        ack = CommandAck(protocol.CMD_NETWORK_RESET)
+        event = protocol.MbMessage(header=0x47, version=3, cmd=protocol.CMD_NETWORK_RESET)
+
+        def delayed(*unused):
+            data = codec._add_crc(event.SerializeToString())
+            respond = Timer(.01, gateway.callback, [SimpleNamespace(source_address=22, data_payload=data)])
+            respond.start()
+            self.addCleanup(respond.join)
+            raise TimeoutError("Cannot get response for request")
+
+        for result in (answers.ACKNOWLADGE_ACK, answers.ACKNOWLADGE_NACK):
+            event.payload.payload_answer_frame.ack_frame.acknowladge = result
+            for path in ("exchange", "command_ack"):
+                with self.subTest(path=path, result=result):
+                    gateway.send_message = Mock(side_effect=delayed)
+
+                    def perform():
+                        if path == "exchange":
+                            exchange(gateway, args, payload, timeout=1)
+                        else:
+                            subscribe(gateway, args, ack.on_answer)
+                            ack.wait(lambda: send(gateway, args, payload), timeout=1)
+
+                    if result == answers.ACKNOWLADGE_ACK:
+                        perform()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "WMB rejected"):
+                            perform()
+                    gateway.send_message.assert_called_once()
+
+        gateway.send_message = Mock(side_effect=TimeoutError("gateway timeout"))
+        with self.assertRaisesRegex(TimeoutError, "outcome is unknown"):
+            exchange(gateway, args, payload, timeout=.01)
+        gateway.send_message.assert_called_once()
         self.assertIsNone(gateway.callback)
 
     def test_redelivered_slot_ack_cannot_confirm_next_write(self):
