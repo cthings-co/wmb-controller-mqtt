@@ -86,24 +86,53 @@ def connect(args):
         args.host, args.port, username, password(args), insecure=args.insecure)
 
 
-def subscribe(wni, args, handler):
-    codec = MBProto(protocol_version=args.protocol_version)
+def _subscribe_uplink(wni, args, handler, src_ep, dst_ep):
+    codec = MBProto()
 
     def from_target(data):
         if data.source_address != args.node or not data.data_payload:
             return
         ok, _, message = codec.decode_response(data.data_payload)
-        if not (ok and message.header == codec.PROTOCOL_HEADER
+        if (ok and message.header == codec.PROTOCOL_HEADER and message.version >= 1
                 and message.payload.WhichOneof("payload_frame") == "payload_answer_frame"):
-            return
-        if message.version < 1:
-            return
-        if message.request_id and (message.version < 3 or message.cmd != protocol.CMD_MODBUS_ONE_SHOT):
-            return
-        handler(message)
+            handler(message)
 
     return wni.register_uplink_traffic_cb(from_target, gateway=args.gw, sink=args.sink,
-                                          src_ep=66, dst_ep=77)
+                                          src_ep=src_ep, dst_ep=dst_ep)
+
+
+def _is_report(message, *, sniffer):
+    command = protocol.CMD_MODBUS_ONE_SHOT if sniffer else protocol.CMD_MODBUS_PERIODICAL
+    answer = message.payload.payload_answer_frame
+    if (message.cmd != command or message.request_id
+            or answer.WhichOneof("answer_frame") != "modbus_response_frame"):
+        return False
+    data = answer.modbus_response_frame
+    return (data.modbus_port in (1, 2) and 0 < len(data.modbus_frame) <= 256
+            and (data.configuration_index == 0 if sniffer else 1 <= data.configuration_index <= 64))
+
+
+def subscribe(wni, args, handler):
+    def on_answer(message):
+        needs_id = message.cmd == protocol.CMD_MODBUS_ONE_SHOT and message.version >= 3
+        if bool(message.request_id) == needs_id:
+            handler(message)
+
+    return _subscribe_uplink(wni, args, on_answer, 66, 77)
+
+
+def subscribe_reports(wni, args, handler):
+    """Subscribe a passive observer to periodic readings and raw sniffer captures."""
+    def periodic(message):
+        if _is_report(message, sniffer=False):
+            handler(message)
+
+    def capture(message):
+        if _is_report(message, sniffer=True):
+            handler(message)
+
+    _subscribe_uplink(wni, args, periodic, 66, 77)
+    _subscribe_uplink(wni, args, capture, 78, 67)
 
 
 def send(wni, args, payload):

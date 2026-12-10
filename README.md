@@ -52,6 +52,12 @@ Append the options below to the broker and routing options for the chosen script
 | [Poll an LE-01MQ meter](le_01mq_mqtt.py) | Request voltage from the host at the specified interval and print each valid reply. Polling ends when the script exits. | `--target-port 1 --modbus-addr 1 --period 20` |
 | [Set up continuous LE-01MQ readings](le_01mq_set_continous_mqtt.py) | Store eight periodic reads on the WMB and display voltage while listening. The WMB continues polling after the script exits. | `--target-port 1 --modbus-addr 1 --modbus-interval 120` |
 | [Read and write a Zephyr Modbus RTU server](zephyr_rtu_server_mqtt.py) | Read or set a coil, or read or write holding registers. | `--target-port 2 --modbus-addr 1 --cmd read_coil --led-num 0` |
+| [Listen for WMB reports](reports_mqtt.py) | Display each periodic reading or raw sniffer capture with its port and frame bytes. | `--node 22` |
+
+The [report listener](reports_mqtt.py) is passive. It reads v3 reports from both 4.5 firmware
+profiles and v1/v2 reports from older WMBs. Periodic readings arrive on endpoints 66 → 77
+with a slot number. Sniffer captures arrive on 78 → 67 with slot zero and no request ID.
+Raw captures include frames with a bad Modbus CRC, which can help diagnose a bus problem.
 
 The [continuous setup](le_01mq_set_continous_mqtt.py) replaces WMB periodic slots 1–8. Run one configuration client per WMB at a time because periodic setup acknowledgments carry no slot or request ID. If setup times out, inspect the saved configuration before retrying. The WMB may already have applied the last write.
 
