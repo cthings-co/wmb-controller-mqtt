@@ -22,20 +22,35 @@ optional `--protocol-version` selects the outgoing format. SMP uses its own prot
 
 ## Network reset and Open Join
 
-Run [network_reset_mqtt.py](network_reset_mqtt.py) against a commissioned WMB with Open Join firmware.
-It sends one network reset and waits up to 30 seconds for the WMB's acknowledgement.
-The WMB keeps its factory credential and Modbus settings. A matching commissioning offer must be
-available for it to rejoin. A deployment that commissions through MQTT can use the
-[Wirepas provisioning server](https://github.com/wirepas/wm-provisioning) with the radio UID and its
-registered factory credential. After the acknowledgement, verify rejoining with a diagnostic request.
-If the acknowledgement times out, check reachability before issuing another reset.
+An uncommissioned WMB with Open Join firmware scans for a matching joining beacon. Enable joining
+on the target network so a commissioned router or sink can act as its proxy. Wirepas supports
+two ways to supply the network settings. [Wirepas Mesh Provisioning application note](https://developer.wirepas.com/support/solutions/articles/77000513338-wirepas-mesh-provisioning-application-note)
+
+- **Remote provisioning** supports per-unit factory keys. Run the Wirepas reference service
+  (`wm-prov-srv`) separately from the controller and connect it to the gateway's MQTT broker.
+  In its private YAML configuration, set `method: 1` for secured provisioning. Use the
+  8-byte factory radio UID for `uid` and the unit's 32-byte factory PSK for `factory_key`.
+  Encode these as quoted `"0x…"` strings to preserve leading zero bytes. Supply the target
+  mesh's `network_address`, `network_channel`, `encryption_key` and `authentication_key`.
+  The proxy relays the request. The service looks up the UID and sends the encrypted settings.
+  [Wirepas reference service](https://github.com/wirepas/wm-provisioning/tree/v1.2) · [Wirepas YAML example](https://github.com/wirepas/wm-provisioning/blob/v1.2/examples/provisioning_config.yml)
+- **Local provisioning** uses Wirepas AppConfig to enable a commissioning profile on the
+  network. The proxy supplies the settings directly to a radio with the matching provisioning key.
+  This supports batches sharing a key and works without an MQTT provisioning service.
+
+To rejoin an already commissioned WMB, prepare the chosen provisioning method first. Then run
+the [network reset command](network_reset_mqtt.py) with the WMB's **current mesh node address**.
+The command supports WMB protocol v2 and v3. It sends once and waits up to 30 seconds for the
+WMB to acknowledge the reset. The WMB keeps its factory credential and Modbus settings.
 
 ```sh
 python network_reset_mqtt.py --host broker.example.org --username operator \
   --gw gateway-1 --sink sink0 --node 22
 ```
 
-The command supports protocol v2 and v3 and requires an explicit unicast node address.
+The reset acknowledgement arrives before the radio rejoins. Confirm the WMB is back by running
+[a diagnostic request](configuration_mqtt.py) with `--cmd diag` on the target network. If the
+reset acknowledgement times out, check reachability before issuing another reset.
 
 ## Connect
 
